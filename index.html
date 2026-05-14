@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>냥냥 츄르 공장 (Meow Snack Factory)</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #f0f0f0;
+        }
+    </style>
+    <!-- Include Fengari Web for Lua execution in browser -->
+    <script src="https://cdn.jsdelivr.net/npm/fengari-web/dist/fengari-web.js"></script>
+</head>
+<body>
+
+    <script type="application/lua">
+        -- 1. Load Mock API
+local js = require("js")
+local window = js.global
+local document = window.document
+
+-- 1. Base Globals and Utility
+local MockAPI = {}
+
+warn = function(...) print("WARN:", ...) end
+
+task = {
+    spawn = function(f, ...)
+        local co = coroutine.create(f)
+        local args = {...}
+        window:setTimeout(function()
+            coroutine.resume(co, table.unpack(args))
+        end, 0)
+    end,
+    wait = function(sec)
+        local co = coroutine.running()
+        window:setTimeout(function()
+            coroutine.resume(co)
+        end, (sec or 0) * 1000)
+        coroutine.yield()
+    end,
+    delay = function(sec, f)
+        window:setTimeout(function()
+            f()
+        end, sec * 1000)
+    end
+}
+
+-- 2. Data Types
+UDim = {}
+UDim.__index = UDim
+function UDim.new(scale, offset)
+    local self = setmetatable({}, UDim)
+    self.Scale = scale or 0
+    self.Offset = offset or 0
+    return self
+end
+
+UDim2 = {}
+UDim2.__index = UDim2
+function UDim2.new(xScale, xOffset, yScale, yOffset)
+    local self = setmetatable({}, UDim2)
+    self.X = UDim.new(xScale, xOffset)
+    self.Y = UDim.new(yScale, yOffset)
+    return self
+end
+
+Color3 = {}
+Color3.__index = Color3
+function Color3.fromRGB(r, g, b)
+    local self = setmetatable({}, Color3)
+    self.r = r / 255
+    self.g = g / 255
+    self.b = b / 255
+    self.css = "rgb("..r..","..g..","..b..")"
+    return self
+end
+
+TweenInfo = {}
+TweenInfo.__index = TweenInfo
+function TweenInfo.new(time, easingStyle, easingDirection)
+    local self = setmetatable({}, TweenInfo)
+    self.Time = time or 1
+    self.EasingStyle = easingStyle
+    self.EasingDirection = easingDirection
+    return self
+end
+
+Enum = {
+    Font = { SourceSansBold = 1, FredokaOne = 2 },
+    EasingStyle = { Quad = 1, Bounce = 2, Sine = 3 },
+    EasingDirection = { Out = 1 },
+    AutomaticSize = { Y = 1 },
+    SortOrder = { LayoutOrder = 1 },
+    UserInputType = { MouseButton1 = 1, Touch = 2 }
+}
+
+-- 3. Signal Event System
+local Signal = {}
+Signal.__index = Signal
+function Signal.new()
+    local self = setmetatable({}, Signal)
+    self._listeners = {}
+    return self
+end
+function Signal:Connect(f)
+    table.insert(self._listeners, f)
+    return {
+        Disconnect = function()
+            for i, v in ipairs(self._listeners) do
+                if v == f then table.remove(self._listeners, i); break end
+            end
+        end
+    }
+end
+function Signal:Fire(...)
+    for _, f in ipairs(self._listeners) do
+        f(...)
+    end
+end
+
+-- 4. Mock Instance Base
+local InstanceBase = {}
+InstanceBase.__index = InstanceBase
+function InstanceBase:IsA(className)
+    return self.ClassName == className
+end
+function InstanceBase:WaitForChild(name, timeout)
+    return self:FindFirstChild(name)
+end
+function InstanceBase:FindFirstChild(name)
+    for _, child in ipairs(self:GetChildren()) do
+        if child.Name == name then return child end
+    end
+    return nil
+end
+function InstanceBase:GetChildren()
+    return self._children or {}
+end
+function InstanceBase:Destroy()
+    if self.dom then self.dom:remove() end
+    if self.Parent then
+        for i, child in ipairs(self.Parent._children) do
+            if child == self then table.remove(self.Parent._children, i); break end
+        end
+    end
+end
+
+
+local function applyBaseInstance(obj, className)
+    local internal = {}
+    internal.ClassName = className
+    internal.Name = className
+    internal._children = {}
+    internal.Changed = Signal.new()
+    internal.dom = obj.dom
+
+    for k, v in pairs(obj) do
+        internal[k] = v
+    end
+
+    local proxy = {}
+    local mt = {
+        __index = function(t, k)
+            if internal[k] ~= nil then return internal[k] end
+            if InstanceBase[k] ~= nil then
+                if type(InstanceBase[k]) == "function" then
+                    return function(self, ...) return InstanceBase[k](internal, ...) end
+                end
+                return InstanceBase[k]
+            end
+            return nil
+        end,
+        __newindex = function(t, k, v)
+            internal[k] = v
+            if k == "Parent" then
+                if v then
+                    if not v._children then v._children = {} end
+                    table.insert(v._children, proxy)
+                    if internal.dom and v.dom then
+                        v.dom:appendChild(internal.dom)
+                        if internal.ClassName == "UIListLayout" then
+                            v.dom.style.display = "flex"
+                            v.dom.style.flexDirection = "column"
+                            v.dom.style.gap = "5px"
+                        end
+                    end
+                end
+            elseif k == "Value" then
+                if internal.Changed then internal.Changed:Fire(v) end
+            elseif internal.dom then
+                -- UI Syncing logic
+                if k == "Size" and internal:IsA("UIAspectRatioConstraint") == false then
+                    local w = ""
+                    local h = ""
+                    if v.X.Scale > 0 then w = (v.X.Scale * 100) .. "%" end
+                    if v.X.Offset ~= 0 or w == "" then
+                        if w ~= "" then w = "calc(" .. w .. " + " .. v.X.Offset .. "px)" else w = v.X.Offset .. "px" end
+                    end
+                    if v.Y.Scale > 0 then h = (v.Y.Scale * 100) .. "%" end
+                    if v.Y.Offset ~= 0 or h == "" then
+                        if h ~= "" then h = "calc(" .. h .. " + " .. v.Y.Offset .. "px)" else h = v.Y.Offset .. "px" end
+                    end
+                    internal.dom.style.width = w
+                    internal.dom.style.height = h
+                elseif k == "Position" then
+                    local x = ""
+                    local y = ""
+                    if v.X.Scale > 0 then x = (v.X.Scale * 100) .. "%" end
+                    if v.X.Offset ~= 0 or x == "" then
+                        if x ~= "" then x = "calc(" .. x .. " + " .. v.X.Offset .. "px)" else x = v.X.Offset .. "px" end
+                    end
+                    if v.Y.Scale > 0 then y = (v.Y.Scale * 100) .. "%" end
+                    if v.Y.Offset ~= 0 or y == "" then
+                        if y ~= "" then y = "calc(" .. y .. " + " .. v.Y.Offset .. "px)" else y = v.Y.Offset .. "px" end
+                    end
+                    internal.dom.style.left = x
+                    internal.dom.style.top = y
+                elseif k == "BackgroundColor3" then
+                    internal.dom.style.backgroundColor = v.css
+                elseif k == "Text" then
+                    internal.dom.innerHTML = string.gsub(v, "
+", "<br>")
+                elseif k == "TextColor3" then
+                    internal.dom.style.color = v.css
+                elseif k == "BackgroundTransparency" then
+                    if v == 1 then
+                        internal.dom.style.backgroundColor = "transparent"
+                        internal.dom.style.border = "none"
+                    end
+                end
+            end
+        end
+    }
+    setmetatable(proxy, mt)
+
+    -- if it has signal properties, we should bind proxy to them or update internal
+    if internal.MouseButton1Click then
+        internal.dom.onclick = function() internal.MouseButton1Click:Fire() end
+        internal.dom.onmousedown = function(e)
+            internal.InputBegan:Fire({UserInputType = Enum.UserInputType.MouseButton1, Position = {X = e.clientX, Y = e.clientY}})
+        end
+        internal.dom.onmouseup = function(e)
+            internal.InputEnded:Fire({UserInputType = Enum.UserInputType.MouseButton1})
+        end
+        internal.dom.ontouchstart = function(e)
+            local touch = e.touches[0]
+            internal.InputBegan:Fire({UserInputType = Enum.UserInputType.Touch, Position = {X = touch.clientX, Y = touch.clientY}})
+        end
+        internal.dom.ontouchend = function(e)
+            internal.InputEnded:Fire({UserInputType = Enum.UserInputType.Touch})
+        end
+    end
+
+    return proxy
+end
+
+
+-- 5. Instance Factory
+Instance = {}
+function Instance.new(className)
+    local obj = {}
+
+    if className == "ScreenGui" then
+        obj.dom = document:createElement("div")
+        obj.dom.id = "ScreenGui"
+        obj.dom.style.position = "relative"
+        obj.dom.style.width = "100vw"
+        obj.dom.style.height = "100vh"
+        obj.dom.style.overflow = "hidden"
+        obj.dom.style.userSelect = "none"
+        obj.dom.style.fontFamily = "sans-serif"
+        document.body:appendChild(obj.dom)
+    elseif className == "Frame" then
+        obj.dom = document:createElement("div")
+        obj.dom.style.position = "absolute"
+        obj.dom.style.boxSizing = "border-box"
+    elseif className == "ScrollingFrame" then
+        obj.dom = document:createElement("div")
+        obj.dom.style.position = "absolute"
+        obj.dom.style.overflowY = "auto"
+        obj.dom.style.boxSizing = "border-box"
+    elseif className == "TextLabel" then
+        obj.dom = document:createElement("div")
+        obj.dom.style.position = "absolute"
+        obj.dom.style.display = "flex"
+        obj.dom.style.alignItems = "center"
+        obj.dom.style.justifyContent = "center"
+        obj.dom.style.textAlign = "center"
+        obj.dom.style.boxSizing = "border-box"
+    elseif className == "TextButton" then
+        obj.dom = document:createElement("button")
+        obj.dom.style.position = "relative"
+        obj.dom.style.display = "flex"
+        obj.dom.style.alignItems = "center"
+        obj.dom.style.justifyContent = "center"
+        obj.dom.style.textAlign = "center"
+        obj.dom.style.cursor = "pointer"
+        obj.dom.style.boxSizing = "border-box"
+        obj.dom.style.border = "1px solid #ccc"
+
+        obj.MouseButton1Click = Signal.new()
+        obj.InputBegan = Signal.new()
+        obj.InputEnded = Signal.new()
+
+
+    elseif className == "Folder" then
+        -- Logical container
+    elseif className == "IntValue" then
+        obj.Value = 0
+    elseif className == "RemoteEvent" then
+        obj.OnServerEvent = Signal.new()
+        obj.FireServer = function(self, ...)
+            -- Simulating network
+            local args = {...}
+            task.spawn(function()
+                self.OnServerEvent:Fire(game:GetService("Players").LocalPlayer, table.unpack(args))
+            end)
+        end
+    elseif className == "UIListLayout" then
+        -- Will rely on simple flex/absolute logic or just CSS styling for scrolling frames
+        -- We can hook into parent to make it a flex container
+        obj.dom = document:createElement("span")
+        obj.dom.style.display = "none"
+    elseif className == "UIPadding" then
+        obj.dom = document:createElement("span")
+        obj.dom.style.display = "none"
+    elseif className == "UICorner" then
+        obj.dom = document:createElement("span")
+        obj.dom.style.display = "none"
+    elseif className == "UIAspectRatioConstraint" then
+        obj.dom = document:createElement("span")
+        obj.dom.style.display = "none"
+    elseif className == "ModuleScript" then
+        -- Logical container
+    end
+
+    return applyBaseInstance(obj, className)
+end
+
+-- 6. Game Services Mock
+local mockServices = {}
+
+-- Players
+local mockPlayers = applyBaseInstance({}, "Players")
+mockPlayers.PlayerAdded = Signal.new()
+local localPlayer = applyBaseInstance({}, "Player")
+mockPlayers.LocalPlayer = localPlayer
+function mockPlayers:GetPlayers() return {localPlayer} end
+local playerGui = applyBaseInstance({}, "PlayerGui")
+playerGui.Name = "PlayerGui"
+playerGui.Parent = localPlayer
+mockServices.Players = mockPlayers
+
+-- ReplicatedStorage
+local replicatedStorage = applyBaseInstance({}, "ReplicatedStorage")
+local sharedFolder = applyBaseInstance({}, "Folder")
+sharedFolder.Name = "Shared"
+sharedFolder.Parent = replicatedStorage
+local glModule = applyBaseInstance({}, "ModuleScript")
+glModule.Name = "GameLogic"
+glModule.Parent = sharedFolder
+
+mockServices.ReplicatedStorage = replicatedStorage
+
+-- TweenService
+local tweenService = applyBaseInstance({}, "TweenService")
+function tweenService:Create(instance, tweenInfo, goals)
+    return {
+        Play = function()
+            -- simple CSS transition mock
+            if instance.dom then
+                instance.dom.style.transition = "all " .. tweenInfo.Time .. "s"
+                for k, v in pairs(goals) do
+                    instance[k] = v
+                end
+                window:setTimeout(function()
+                    instance.dom.style.transition = ""
+                end, tweenInfo.Time * 1000)
+            else
+                for k, v in pairs(goals) do
+                    instance[k] = v
+                end
+            end
+        end,
+        Completed = Signal.new()
+    }
+end
+mockServices.TweenService = tweenService
+
+-- RunService
+local runService = applyBaseInstance({}, "RunService")
+mockServices.RunService = runService
+
+-- UserInputService
+local userInputService = applyBaseInstance({}, "UserInputService")
+mockServices.UserInputService = userInputService
+
+game = {
+    GetService = function(self, serviceName)
+        return mockServices[serviceName]
+    end
+}
+
+-- return MockAPI
+
+
+        -- 2. Mock `require` and inject GameLogic
+        local _original_require = require
+        local _game_logic = nil
+        function require(mod)
+            if type(mod) == "table" and mod.ClassName == "ModuleScript" and mod.Name == "GameLogic" then
+                if not _game_logic then
+                    -- Execute the game logic
+                    local f = function()
+-- [ReplicatedStorage/Shared/GameLogic]
+-- Core business logic for the Meow Snack Factory tycoon game.
+
+local GameLogic = {}
+
+-- Shop item definitions
+GameLogic.ShopItems = {
+	{
+		Id = "AutoFeeder",
+		Name = "자동 배식기",
+		Description = "초당 생산량 +1",
+		BaseCost = 15,
+		Type = "CPS",
+		Value = 1
+	},
+	{
+		Id = "KneadingWorker",
+		Name = "꾹꾹이 알바생",
+		Description = "클릭 파워 +2",
+		BaseCost = 100,
+		Type = "ClickPower",
+		Value = 2
+	},
+	{
+		Id = "TunaPacker",
+		Name = "참치캔 포장기",
+		Description = "초당 생산량 +15",
+		BaseCost = 500,
+		Type = "CPS",
+		Value = 15
+	},
+	{
+		Id = "ChuruCloner",
+		Name = "츄르 복제 마법진",
+		Description = "초당 생산량 +100",
+		BaseCost = 2000,
+		Type = "CPS",
+		Value = 100
+	}
+}
+
+-- Calculate the cost of an item based on its level
+-- Formula: Cost = BaseCost * 1.6 ^ Level
+function GameLogic.CalculateCost(baseCost, level)
+	return math.floor(baseCost * math.pow(1.6, level))
+end
+
+-- Get item configuration by ID
+function GameLogic.GetItemById(itemId)
+	for _, item in ipairs(GameLogic.ShopItems) do
+		if item.Id == itemId then
+			return item
+		end
+	end
+	return nil
+end
+
+return GameLogic
+
+                    end
+                    _game_logic = f()
+                end
+                return _game_logic
+            end
+            return _original_require(mod)
+        end
+
+        -- Make sure we inject globals
+        _G.game = game
+        _G.Instance = Instance
+        _G.Enum = Enum
+        _G.Color3 = Color3
+        _G.UDim = UDim
+        _G.UDim2 = UDim2
+        _G.TweenInfo = TweenInfo
+        _G.task = task
+        _G.warn = warn
+
+        -- 3. Run Server Logic
+        print("Starting Game Server...")
+        task.spawn(function()
+-- [ServerScriptService/GameServer]
+-- Server logic for the Meow Snack Factory tycoon game.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+-- Ensure Shared folder exists or wait for it
+local Shared = ReplicatedStorage:WaitForChild("Shared", 5) or ReplicatedStorage:FindFirstChild("Shared")
+if not Shared then
+    -- For standalone script testing outside full Rojo structure
+    Shared = Instance.new("Folder")
+    Shared.Name = "Shared"
+    Shared.Parent = ReplicatedStorage
+    warn("Created 'Shared' folder in ReplicatedStorage for fallback.")
+end
+
+local GameLogicModule = Shared:WaitForChild("GameLogic", 5)
+local GameLogic = nil
+if GameLogicModule and GameLogicModule:IsA("ModuleScript") then
+	GameLogic = require(GameLogicModule)
+else
+    warn("GameLogic module not found. Server logic might fail.")
+end
+
+-- Create RemoteEvents
+local EventsFolder = ReplicatedStorage:FindFirstChild("Events")
+if not EventsFolder then
+	EventsFolder = Instance.new("Folder")
+	EventsFolder.Name = "Events"
+	EventsFolder.Parent = ReplicatedStorage
+end
+
+local ClickEvent = EventsFolder:FindFirstChild("ClickEvent")
+if not ClickEvent then
+	ClickEvent = Instance.new("RemoteEvent")
+	ClickEvent.Name = "ClickEvent"
+	ClickEvent.Parent = EventsFolder
+end
+
+local BuyEvent = EventsFolder:FindFirstChild("BuyEvent")
+if not BuyEvent then
+	BuyEvent = Instance.new("RemoteEvent")
+	BuyEvent.Name = "BuyEvent"
+	BuyEvent.Parent = EventsFolder
+end
+
+-- Initialize player data
+local function OnPlayerAdded(player)
+	local leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+	leaderstats.Parent = player
+
+	local churu = Instance.new("IntValue")
+	churu.Name = "Churu"
+	churu.Value = 0
+	churu.Parent = leaderstats
+
+	-- Hidden values
+	local hiddenStats = Instance.new("Folder")
+	hiddenStats.Name = "HiddenStats"
+	hiddenStats.Parent = player
+
+	local clickPower = Instance.new("IntValue")
+	clickPower.Name = "ClickPower"
+	clickPower.Value = 1
+	clickPower.Parent = hiddenStats
+
+	local cps = Instance.new("IntValue")
+	cps.Name = "CPS"
+	cps.Value = 0
+	cps.Parent = hiddenStats
+
+	local itemLevels = Instance.new("Folder")
+	itemLevels.Name = "ItemLevels"
+	itemLevels.Parent = hiddenStats
+
+	-- Initialize item levels to 0
+	if GameLogic then
+		for _, item in ipairs(GameLogic.ShopItems) do
+			local levelVal = Instance.new("IntValue")
+			levelVal.Name = item.Id
+			levelVal.Value = 0
+			levelVal.Parent = itemLevels
+		end
+	end
+end
+
+Players.PlayerAdded:Connect(OnPlayerAdded)
+for _, player in ipairs(Players:GetPlayers()) do
+    OnPlayerAdded(player)
+end
+
+-- Handle manual clicking
+ClickEvent.OnServerEvent:Connect(function(player)
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local hiddenStats = player:FindFirstChild("HiddenStats")
+
+	if leaderstats and hiddenStats then
+		local churu = leaderstats:FindFirstChild("Churu")
+		local clickPower = hiddenStats:FindFirstChild("ClickPower")
+
+		if churu and clickPower then
+			churu.Value = churu.Value + clickPower.Value
+		end
+	end
+end)
+
+-- Handle purchasing items
+BuyEvent.OnServerEvent:Connect(function(player, itemId)
+	if not GameLogic then return end
+
+	local itemConfig = GameLogic.GetItemById(itemId)
+	if not itemConfig then return end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local hiddenStats = player:FindFirstChild("HiddenStats")
+
+	if leaderstats and hiddenStats then
+		local churu = leaderstats:FindFirstChild("Churu")
+		local itemLevels = hiddenStats:FindFirstChild("ItemLevels")
+
+		if churu and itemLevels then
+			local levelVal = itemLevels:FindFirstChild(itemId)
+			if levelVal then
+				local currentLevel = levelVal.Value
+				local cost = GameLogic.CalculateCost(itemConfig.BaseCost, currentLevel)
+
+				if churu.Value >= cost then
+					-- Deduct cost and increase level
+					churu.Value = churu.Value - cost
+					levelVal.Value = currentLevel + 1
+
+					-- Apply stat increases
+					if itemConfig.Type == "CPS" then
+						local cps = hiddenStats:FindFirstChild("CPS")
+						if cps then
+							cps.Value = cps.Value + itemConfig.Value
+						end
+					elseif itemConfig.Type == "ClickPower" then
+						local clickPower = hiddenStats:FindFirstChild("ClickPower")
+						if clickPower then
+							clickPower.Value = clickPower.Value + itemConfig.Value
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- 1-second interval loop for CPS
+task.spawn(function()
+	while true do
+		task.wait(1)
+		for _, player in ipairs(Players:GetPlayers()) do
+			local leaderstats = player:FindFirstChild("leaderstats")
+			local hiddenStats = player:FindFirstChild("HiddenStats")
+
+			if leaderstats and hiddenStats then
+				local churu = leaderstats:FindFirstChild("Churu")
+				local cps = hiddenStats:FindFirstChild("CPS")
+
+				if churu and cps and cps.Value > 0 then
+					churu.Value = churu.Value + cps.Value
+				end
+			end
+		end
+	end
+end)
+
+        end)
+
+        -- Simulate delay so server has time to init (like real roblox)
+        --task.wait(0.1)
+
+        -- 4. Run Client Logic
+        print("Starting Client UI...")
+        task.spawn(function()
+-- [StarterPlayer/StarterPlayerScripts/MainUI] or [StarterGui/MainUI]
+-- Client UI logic and dynamic generation for the Meow Snack Factory.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Ensure Shared folder exists or wait for it
+local Shared = ReplicatedStorage:WaitForChild("Shared", 5)
+local GameLogicModule = Shared and Shared:WaitForChild("GameLogic", 5)
+local GameLogic = nil
+if GameLogicModule and GameLogicModule:IsA("ModuleScript") then
+	GameLogic = require(GameLogicModule)
+else
+    warn("GameLogic module not found on client.")
+end
+
+local EventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
+local ClickEvent = EventsFolder and EventsFolder:WaitForChild("ClickEvent", 5)
+local BuyEvent = EventsFolder and EventsFolder:WaitForChild("BuyEvent", 5)
+
+-- ==========================================
+-- UI GENERATION
+-- ==========================================
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "MeowSnackFactoryUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = playerGui
+
+-- TOP HALF (Play Area) 50%
+local TopFrame = Instance.new("Frame")
+TopFrame.Name = "TopFrame"
+TopFrame.Size = UDim2.new(1, 0, 0.5, 0)
+TopFrame.Position = UDim2.new(0, 0, 0, 0)
+TopFrame.BackgroundColor3 = Color3.fromRGB(255, 230, 230)
+TopFrame.Parent = ScreenGui
+
+local StatsLabel = Instance.new("TextLabel")
+StatsLabel.Name = "StatsLabel"
+StatsLabel.Size = UDim2.new(1, 0, 0.2, 0)
+StatsLabel.Position = UDim2.new(0, 0, 0, 0)
+StatsLabel.BackgroundTransparency = 1
+StatsLabel.TextScaled = true
+StatsLabel.Font = Enum.Font.FredokaOne
+StatsLabel.TextColor3 = Color3.fromRGB(100, 50, 50)
+StatsLabel.Text = "Churu: 0 | CPS: 0"
+StatsLabel.Parent = TopFrame
+
+local CatButton = Instance.new("TextButton")
+CatButton.Name = "CatButton"
+CatButton.Size = UDim2.new(0.6, 0, 0.6, 0)
+CatButton.Position = UDim2.new(0.2, 0, 0.3, 0)
+CatButton.BackgroundTransparency = 1
+CatButton.TextScaled = true
+CatButton.Text = "🐱"
+CatButton.Parent = TopFrame
+-- Constrain button to maintain aspect ratio
+local UIAspectRatioConstraint = Instance.new("UIAspectRatioConstraint")
+UIAspectRatioConstraint.Parent = CatButton
+
+-- BOTTOM HALF (Shop Area) 50%
+local BottomFrame = Instance.new("Frame")
+BottomFrame.Name = "BottomFrame"
+BottomFrame.Size = UDim2.new(1, 0, 0.5, 0)
+BottomFrame.Position = UDim2.new(0, 0, 0.5, 0)
+BottomFrame.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+BottomFrame.Parent = ScreenGui
+
+local ShopTitle = Instance.new("TextLabel")
+ShopTitle.Name = "ShopTitle"
+ShopTitle.Size = UDim2.new(1, 0, 0.15, 0)
+ShopTitle.Position = UDim2.new(0, 0, 0, 0)
+ShopTitle.BackgroundColor3 = Color3.fromRGB(200, 200, 200)
+ShopTitle.TextScaled = true
+ShopTitle.Font = Enum.Font.FredokaOne
+ShopTitle.TextColor3 = Color3.fromRGB(50, 50, 50)
+ShopTitle.Text = "업그레이드 상점"
+ShopTitle.Parent = BottomFrame
+
+local ScrollingFrame = Instance.new("ScrollingFrame")
+ScrollingFrame.Name = "ScrollingFrame"
+ScrollingFrame.Size = UDim2.new(1, 0, 0.85, 0)
+ScrollingFrame.Position = UDim2.new(0, 0, 0.15, 0)
+ScrollingFrame.BackgroundTransparency = 1
+ScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, 0) -- Auto updated
+ScrollingFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ScrollingFrame.ScrollBarThickness = 8
+ScrollingFrame.Parent = BottomFrame
+
+local UIListLayout = Instance.new("UIListLayout")
+UIListLayout.Parent = ScrollingFrame
+UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+UIListLayout.Padding = UDim.new(0, 5)
+
+-- Create Shop Items
+local ShopButtons = {}
+if GameLogic then
+	for i, item in ipairs(GameLogic.ShopItems) do
+		local ItemButton = Instance.new("TextButton")
+		ItemButton.Name = item.Id
+		ItemButton.Size = UDim2.new(1, -16, 0, 80)
+		ItemButton.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		ItemButton.Font = Enum.Font.SourceSansBold
+		ItemButton.TextScaled = true
+		ItemButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+		ItemButton.LayoutOrder = i
+		ItemButton.Parent = ScrollingFrame
+
+		-- Use a UIPadding to make text look better
+		local UIPadding = Instance.new("UIPadding")
+		UIPadding.PaddingLeft = UDim.new(0, 10)
+		UIPadding.PaddingRight = UDim.new(0, 10)
+		UIPadding.Parent = ItemButton
+
+		local UICorner = Instance.new("UICorner")
+		UICorner.CornerRadius = UDim.new(0, 8)
+		UICorner.Parent = ItemButton
+
+		ShopButtons[item.Id] = ItemButton
+
+		-- Initial Text
+		ItemButton.Text = string.format("%s\n%s\n비용: %d Churu", item.Name, item.Description, item.BaseCost)
+
+		-- Buy logic
+		ItemButton.MouseButton1Click:Connect(function()
+			if BuyEvent then
+				BuyEvent:FireServer(item.Id)
+			end
+			-- We don't have enough money check here instantly without server state,
+			-- but we could do local prediction. Instead we rely on leaderstats updates.
+			-- Let's check local leaderstats for visual red flash feedback.
+			local leaderstats = player:FindFirstChild("leaderstats")
+			local hiddenStats = player:FindFirstChild("HiddenStats")
+			if leaderstats and hiddenStats then
+				local churu = leaderstats:FindFirstChild("Churu")
+				local itemLevels = hiddenStats:FindFirstChild("ItemLevels")
+				if churu and itemLevels then
+					local levelVal = itemLevels:FindFirstChild(item.Id)
+					if levelVal then
+						local cost = GameLogic.CalculateCost(item.BaseCost, levelVal.Value)
+						if churu.Value < cost then
+							-- Flash red
+							local originalColor = ItemButton.BackgroundColor3
+							ItemButton.BackgroundColor3 = Color3.fromRGB(255, 100, 100)
+							task.delay(0.2, function()
+								ItemButton.BackgroundColor3 = originalColor
+							end)
+						end
+					end
+				end
+			end
+		end)
+	end
+end
+
+-- ==========================================
+-- LOGIC & ANIMATION
+-- ==========================================
+
+-- Tween info for Cat Button
+local tweenInfoIn = TweenInfo.new(0.05, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+local tweenInfoOut = TweenInfo.new(0.2, Enum.EasingStyle.Bounce, Enum.EasingDirection.Out)
+
+local catOriginalSize = CatButton.Size
+local catShrinkSize = UDim2.new(catOriginalSize.X.Scale * 0.9, 0, catOriginalSize.Y.Scale * 0.9, 0)
+
+-- Function to create damage text
+local function createDamageText(x, y, amount)
+	local dmgText = Instance.new("TextLabel")
+	dmgText.Text = "+" .. tostring(amount)
+	dmgText.Font = Enum.Font.FredokaOne
+	dmgText.TextSize = 30
+	dmgText.TextColor3 = Color3.fromRGB(255, 200, 50)
+	dmgText.TextStrokeTransparency = 0
+	dmgText.TextStrokeColor3 = Color3.fromRGB(100, 50, 0)
+	dmgText.BackgroundTransparency = 1
+	dmgText.Size = UDim2.new(0, 100, 0, 50)
+	dmgText.Position = UDim2.new(0, x - 50, 0, y - 25)
+	dmgText.Parent = ScreenGui
+
+	-- Animate up and fade out
+	local targetPos = UDim2.new(0, x - 50, 0, y - 100)
+	local tween = TweenService:Create(dmgText, TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Position = targetPos,
+		TextTransparency = 1,
+		TextStrokeTransparency = 1
+	})
+
+	tween:Play()
+	tween.Completed:Connect(function()
+		dmgText:Destroy()
+	end)
+end
+
+CatButton.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		-- Shrink animation
+		TweenService:Create(CatButton, tweenInfoIn, {Size = catShrinkSize}):Play()
+
+		-- Fire Server
+		if ClickEvent then
+			ClickEvent:FireServer()
+		end
+
+		-- Get click power for text
+		local clickPowerVal = 1
+		local hiddenStats = player:FindFirstChild("HiddenStats")
+		if hiddenStats then
+			local cp = hiddenStats:FindFirstChild("ClickPower")
+			if cp then clickPowerVal = cp.Value end
+		end
+
+		-- Create +X text
+		local inputPos = input.Position
+		createDamageText(inputPos.X, inputPos.Y, clickPowerVal)
+	end
+end)
+
+CatButton.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		-- Bounce back animation
+		TweenService:Create(CatButton, tweenInfoOut, {Size = catOriginalSize}):Play()
+	end
+end)
+
+-- Update UI Loop
+local function updateUI()
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local hiddenStats = player:FindFirstChild("HiddenStats")
+
+	if leaderstats and hiddenStats then
+		local churu = leaderstats:FindFirstChild("Churu")
+		local cps = hiddenStats:FindFirstChild("CPS")
+
+		if churu and cps then
+			StatsLabel.Text = string.format("Churu: %d | CPS: %d", churu.Value, cps.Value)
+		end
+
+		-- Update Shop Buttons
+		local itemLevels = hiddenStats:FindFirstChild("ItemLevels")
+		if itemLevels and GameLogic then
+			for _, item in ipairs(GameLogic.ShopItems) do
+				local levelVal = itemLevels:FindFirstChild(item.Id)
+				local button = ShopButtons[item.Id]
+				if levelVal and button then
+					local currentLevel = levelVal.Value
+					local cost = GameLogic.CalculateCost(item.BaseCost, currentLevel)
+					button.Text = string.format("%s (Lv.%d)\n%s\n비용: %d Churu", item.Name, currentLevel, item.Description, cost)
+				end
+			end
+		end
+	end
+end
+
+-- Hook up updates
+local leaderstats = player:WaitForChild("leaderstats", 5)
+if leaderstats then
+	local churu = leaderstats:WaitForChild("Churu", 5)
+	if churu then
+		churu.Changed:Connect(updateUI)
+	end
+end
+
+local hiddenStats = player:WaitForChild("HiddenStats", 5)
+if hiddenStats then
+	local cps = hiddenStats:WaitForChild("CPS", 5)
+	if cps then
+		cps.Changed:Connect(updateUI)
+	end
+
+	local itemLevels = hiddenStats:WaitForChild("ItemLevels", 5)
+	if itemLevels and GameLogic then
+		for _, item in ipairs(GameLogic.ShopItems) do
+			local levelVal = itemLevels:WaitForChild(item.Id, 5)
+			if levelVal then
+				levelVal.Changed:Connect(updateUI)
+			end
+		end
+	end
+end
+
+-- Initial update
+updateUI()
+
+        end)
+    </script>
+</body>
+</html>
